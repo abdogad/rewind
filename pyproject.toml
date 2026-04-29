@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rewind"
+version = "0.1.0"
+description = "Local-first, encrypted, searchable history of your screen. Like git for your computer."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "rewind contributors" }]
+dependencies = [
+    "mss>=9.0.1",
+    "Pillow>=10.0.0",
+    "ImageHash>=4.3.1",
+    "pytesseract>=0.3.10",
+    "cryptography>=42.0.0",
+    "fastapi>=0.110.0",
+    "uvicorn>=0.27.0",
+    "click>=8.1.0",
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+semantic = [
+    "sentence-transformers>=2.6.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+rewind = "rewind.__main__:cli"
+
+[tool.setuptools.packages.find]
+include = ["rewind*"]
+
+[tool.setuptools.package-data]
+rewind = ["static/*"]

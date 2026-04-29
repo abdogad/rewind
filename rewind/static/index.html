@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>rewind</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">rewind</div>
+    <form id="searchForm" autocomplete="off">
+      <input id="q" type="search" placeholder="search your past — &quot;that error about an API key&quot;, &quot;recipe my mom sent&quot;…" />
+      <select id="mode">
+        <option value="hybrid">hybrid</option>
+        <option value="semantic">semantic</option>
+        <option value="fts">keyword</option>
+      </select>
+      <button type="submit">search</button>
+    </form>
+    <div class="actions">
+      <button id="pauseBtn" type="button">pause</button>
+      <button id="purgeBtn" type="button" class="danger">purge last…</button>
+    </div>
+  </header>
+
+  <div id="stats" class="stats"></div>
+
+  <main>
+    <section id="results"></section>
+  </main>
+
+  <div id="viewer" class="viewer hidden">
+    <button class="close" id="closeViewer">×</button>
+    <img id="viewerImg" alt="frame" />
+    <div id="viewerMeta" class="meta"></div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
