@@ -2,12 +2,7 @@ from __future__ import annotations
 
 import io
 import logging
-import os
 import secrets
-import shutil
-import subprocess
-import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -18,99 +13,9 @@ from .active_window import active_window
 from .config import Config
 from .crypto import KeyMaterial
 from .db import DB
+from .grab import ScreenGrabber, make_grabber
 
 log = logging.getLogger(__name__)
-
-# Resolved once at import time so we don't pay the detection cost every frame.
-_GRAB_BACKEND: str | None = None
-
-
-def _detect_backend() -> str:
-    """Pick the best available screenshot backend for the current environment."""
-    is_wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
-    if is_wayland:
-        desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
-        if "KDE" in desktop and shutil.which("spectacle"):
-            return "spectacle"
-        if shutil.which("grim"):
-            return "grim"
-        if shutil.which("gnome-screenshot"):
-            return "gnome-screenshot"
-        # Last resort: try X11 via mss anyway (works on some Wayland setups with XWayland)
-        log.warning("Wayland detected but no native screenshot tool found; falling back to mss (may produce black frames). Install spectacle (KDE) or grim (wlroots).")
-    return "mss"
-
-
-def _get_backend() -> str:
-    global _GRAB_BACKEND
-    if _GRAB_BACKEND is None:
-        _GRAB_BACKEND = _detect_backend()
-        log.info("screenshot backend: %s", _GRAB_BACKEND)
-    return _GRAB_BACKEND
-
-
-def _grab_primary() -> Image.Image:
-    backend = _get_backend()
-    if backend == "spectacle":
-        return _grab_spectacle()
-    if backend == "grim":
-        return _grab_grim()
-    if backend == "gnome-screenshot":
-        return _grab_gnome()
-    return _grab_mss()
-
-
-def _grab_mss() -> Image.Image:
-    import mss as _mss
-    with _mss.MSS() as sct:
-        mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-        shot = sct.grab(mon)
-        return Image.frombytes("RGB", shot.size, shot.rgb)
-
-
-def _grab_spectacle() -> Image.Image:
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
-        path = f.name
-    try:
-        subprocess.run(
-            ["spectacle", "--background", "--nonotify", "--fullscreen", "--output", path],
-            capture_output=True, timeout=8, check=True,
-        )
-        return Image.open(path).convert("RGB")
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-
-
-def _grab_grim() -> Image.Image:
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
-        path = f.name
-    try:
-        subprocess.run(["grim", path], capture_output=True, timeout=8, check=True)
-        return Image.open(path).convert("RGB")
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-
-
-def _grab_gnome() -> Image.Image:
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
-        path = f.name
-    try:
-        subprocess.run(
-            ["gnome-screenshot", "-f", path],
-            capture_output=True, timeout=8, check=True,
-        )
-        return Image.open(path).convert("RGB")
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
 
 
 def _hamming(a: str, b: str) -> int:
@@ -137,36 +42,44 @@ def _is_blocked(blocklist: list[str], app: str | None, title: str | None) -> boo
 def capture_loop(cfg: Config, db: DB, key: KeyMaterial, stop_event=None) -> None:
     cfg.frames_dir.mkdir(parents=True, exist_ok=True)
     log.info("capture loop starting (interval=%.2fs)", cfg.capture_interval)
+
+    grabber = make_grabber()
     last_phash = db.latest_phash()
 
-    while True:
-        if stop_event is not None and stop_event.is_set():
-            break
-        loop_start = time.monotonic()
-        try:
-            if not cfg.pause_flag.exists():
-                _capture_once(cfg, db, key, last_phash_ref=[last_phash])
-                latest = db.latest_phash()
-                if latest:
-                    last_phash = latest
-        except Exception:
-            log.exception("capture iteration failed")
-        elapsed = time.monotonic() - loop_start
-        sleep_for = max(0.1, cfg.capture_interval - elapsed)
-        if stop_event is not None:
-            if stop_event.wait(sleep_for):
+    try:
+        while True:
+            if stop_event is not None and stop_event.is_set():
                 break
-        else:
-            time.sleep(sleep_for)
+            loop_start = time.monotonic()
+            try:
+                if not cfg.pause_flag.exists():
+                    _capture_once(cfg, db, key, grabber, last_phash_ref=[last_phash])
+                    latest = db.latest_phash()
+                    if latest:
+                        last_phash = latest
+            except Exception:
+                log.exception("capture iteration failed")
+            elapsed = time.monotonic() - loop_start
+            sleep_for = max(0.05, cfg.capture_interval - elapsed)
+            if stop_event is not None:
+                if stop_event.wait(sleep_for):
+                    break
+            else:
+                time.sleep(sleep_for)
+    finally:
+        grabber.close()
 
 
-def _capture_once(cfg: Config, db: DB, key: KeyMaterial, last_phash_ref: list[str | None]) -> None:
+def _capture_once(
+    cfg: Config, db: DB, key: KeyMaterial,
+    grabber: ScreenGrabber, last_phash_ref: list[str | None],
+) -> None:
     app, title = active_window()
     if _is_blocked(cfg.app_blocklist, app, title):
         log.debug("skipping blocked window: %s / %s", app, title)
         return
 
-    img = _grab_primary()
+    img = grabber.grab()
     img = _resize(img, cfg.max_width)
     phash = str(imagehash.phash(img))
 
@@ -176,7 +89,8 @@ def _capture_once(cfg: Config, db: DB, key: KeyMaterial, last_phash_ref: list[st
         return
 
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=cfg.jpeg_quality, optimize=True)
+    # WebP at quality 55 is ~half the size of JPEG q=70 with comparable visual quality.
+    img.save(buf, format="WEBP", quality=55, method=4)
     plain = buf.getvalue()
     token = key.fernet.encrypt(plain)
 

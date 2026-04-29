@@ -107,7 +107,9 @@ def create_app(cfg: Config, db: DB, key: KeyMaterial) -> FastAPI:
             plain = key.fernet.decrypt(token)
         except Exception as exc:
             raise HTTPException(500, f"decrypt failed: {exc}") from exc
-        return Response(content=plain, media_type="image/jpeg")
+        # Frames may be JPEG (old) or WebP (new) — detect from magic bytes.
+        mime = "image/webp" if plain[:4] == b"RIFF" else "image/jpeg"
+        return Response(content=plain, media_type=mime)
 
     @app.post("/api/pause")
     def pause():
