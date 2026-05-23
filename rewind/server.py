@@ -12,7 +12,7 @@ from .config import Config
 from .crypto import KeyMaterial
 from .db import DB
 from .embeddings import have_embeddings
-from .search import keyword_search, search, semantic_search
+from .search import invalidate_embedding_cache, keyword_search, search, semantic_search
 
 log = logging.getLogger(__name__)
 
@@ -102,14 +102,15 @@ def create_app(cfg: Config, db: DB, key: KeyMaterial) -> FastAPI:
         path = cfg.data_dir / row["image_path"]
         if not path.exists():
             raise HTTPException(404, "frame data missing")
-        token = path.read_bytes()
         try:
-            plain = key.fernet.decrypt(token)
+            plain = key.decrypt(path.read_bytes())
         except Exception as exc:
             raise HTTPException(500, f"decrypt failed: {exc}") from exc
         # Frames may be JPEG (old) or WebP (new) — detect from magic bytes.
         mime = "image/webp" if plain[:4] == b"RIFF" else "image/jpeg"
-        return Response(content=plain, media_type=mime)
+        # Frame bytes for a given id never change; let the browser keep them.
+        headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+        return Response(content=plain, media_type=mime, headers=headers)
 
     @app.post("/api/pause")
     def pause():
@@ -126,6 +127,7 @@ def create_app(cfg: Config, db: DB, key: KeyMaterial) -> FastAPI:
         cutoff = time.time() - minutes * 60
         paths = db.paths_after(cutoff)
         db.delete_after(cutoff)
+        invalidate_embedding_cache()
         removed = 0
         for rel in paths:
             p = cfg.data_dir / rel

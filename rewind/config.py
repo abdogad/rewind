@@ -23,8 +23,6 @@ class Config:
     app_blocklist: list[str] = field(default_factory=lambda: [
         "1password", "bitwarden", "keychain", "incognito", "private browsing",
     ])
-    # JPEG quality for stored frames.
-    jpeg_quality: int = 70
     # Resize captured frames to this max width before storing (0 = keep original).
     max_width: int = 1600
     # Embedding model. Loaded lazily; only used if the `semantic` extra is installed.

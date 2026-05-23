@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -47,6 +48,71 @@ def keyword_search(db: DB, query: str, limit: int = 50) -> list[Hit]:
     ]
 
 
+# Module-level embedding-matrix cache. Re-vstacking thousands of fp32 blobs on
+# every query is wasteful when the only thing that changes between queries is
+# usually a handful of newly-embedded frames at the tail.
+class _EmbCache:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.matrix: np.ndarray | None = None  # shape (N, D)
+        self.ids: np.ndarray | None = None     # shape (N,) int64
+        self.last_id: int = 0
+
+    def invalidate(self) -> None:
+        with self.lock:
+            self.matrix = None
+            self.ids = None
+            self.last_id = 0
+
+    def refresh(self, db: DB) -> tuple[np.ndarray | None, np.ndarray | None]:
+        with self.lock:
+            # If purge ran (max id went down) we'd miss it. Detect and rebuild.
+            current_max = db.max_frame_id()
+            if self.matrix is not None and current_max < self.last_id:
+                self.matrix = None
+                self.ids = None
+                self.last_id = 0
+
+            new_rows = db.embeddings_after(self.last_id)
+            if not new_rows and self.matrix is not None:
+                return self.matrix, self.ids
+
+            new_vecs: list[np.ndarray] = []
+            new_ids: list[int] = []
+            for r in new_rows:
+                blob = r["embedding"]
+                if blob is None:
+                    continue
+                try:
+                    new_vecs.append(np.frombuffer(blob, dtype=np.float32))
+                    new_ids.append(int(r["id"]))
+                except Exception:
+                    continue
+
+            if not new_vecs and self.matrix is None:
+                return None, None
+
+            if new_vecs:
+                added = np.stack(new_vecs)
+                added_ids = np.asarray(new_ids, dtype=np.int64)
+                if self.matrix is None:
+                    self.matrix = added
+                    self.ids = added_ids
+                else:
+                    self.matrix = np.vstack([self.matrix, added])
+                    self.ids = np.concatenate([self.ids, added_ids])
+                self.last_id = int(self.ids[-1])
+            return self.matrix, self.ids
+
+
+_emb_cache = _EmbCache()
+
+
+def invalidate_embedding_cache() -> None:
+    """Call this after purges or other bulk DB mutations."""
+    _emb_cache.invalidate()
+
+
 def semantic_search(cfg: Config, db: DB, query: str, limit: int = 50) -> list[Hit]:
     if not have_embeddings():
         return []
@@ -55,32 +121,30 @@ def semantic_search(cfg: Config, db: DB, query: str, limit: int = 50) -> list[Hi
         return []
     q = qvec[0]
 
-    rows = db.all_embeddings()
-    if not rows:
+    matrix, ids = _emb_cache.refresh(db)
+    if matrix is None or matrix.size == 0:
         return []
 
-    vecs = []
-    ids = []
-    for r in rows:
-        blob = r["embedding"]
-        if blob is None:
-            continue
-        try:
-            vecs.append(np.frombuffer(blob, dtype=np.float32))
-            ids.append(int(r["id"]))
-        except Exception:
-            continue
-    if not vecs:
-        return []
-    M = np.vstack(vecs)
     # Embeddings are already L2-normalized -> cosine similarity == dot.
-    scores = M @ q
-    top = np.argsort(-scores)[:limit]
+    scores = matrix @ q
+    n = scores.shape[0]
+    k = min(limit, n)
+    if k == n:
+        order = np.argsort(-scores)
+    else:
+        # argpartition is O(n); we only need to fully order the top-k.
+        part = np.argpartition(-scores, k - 1)[:k]
+        order = part[np.argsort(-scores[part])]
+
+    top_ids = [int(ids[int(i)]) for i in order]
+    top_scores = {int(ids[int(i)]): float(scores[int(i)]) for i in order}
+
+    rows = db.get_frames_by_ids(top_ids)
+    by_id = {int(r["id"]): r for r in rows}
 
     hits: list[Hit] = []
-    for idx in top:
-        fid = ids[int(idx)]
-        frame = db.get_frame(fid)
+    for fid in top_ids:
+        frame = by_id.get(fid)
         if frame is None:
             continue
         text = (frame["ocr_text"] or "").strip().replace("\n", " ")
@@ -90,7 +154,7 @@ def semantic_search(cfg: Config, db: DB, query: str, limit: int = 50) -> list[Hi
             captured_at=float(frame["captured_at"]),
             app_name=frame["app_name"],
             window_title=frame["window_title"],
-            score=float(scores[int(idx)]),
+            score=top_scores[fid],
             snippet=snippet,
             mode="semantic",
         ))

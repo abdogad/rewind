@@ -6,7 +6,7 @@ from pathlib import Path
 
 import click
 
-from .config import Config, default_data_dir
+from .config import Config
 from .crypto import init_key, load_key
 from .db import DB
 
@@ -127,10 +127,12 @@ def resume(cfg: Config) -> None:
 @click.pass_obj
 def purge(cfg: Config, minutes: int) -> None:
     import time as _time
+    from .search import invalidate_embedding_cache
     db = DB(cfg.db_path)
     cutoff = _time.time() - minutes * 60
     paths = db.paths_after(cutoff)
     db.delete_after(cutoff)
+    invalidate_embedding_cache()
     removed = 0
     for rel in paths:
         p = cfg.data_dir / rel

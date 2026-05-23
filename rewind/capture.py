@@ -53,10 +53,9 @@ def capture_loop(cfg: Config, db: DB, key: KeyMaterial, stop_event=None) -> None
             loop_start = time.monotonic()
             try:
                 if not cfg.pause_flag.exists():
-                    _capture_once(cfg, db, key, grabber, last_phash_ref=[last_phash])
-                    latest = db.latest_phash()
-                    if latest:
-                        last_phash = latest
+                    new_phash = _capture_once(cfg, db, key, grabber, last_phash)
+                    if new_phash:
+                        last_phash = new_phash
             except Exception:
                 log.exception("capture iteration failed")
             elapsed = time.monotonic() - loop_start
@@ -72,27 +71,25 @@ def capture_loop(cfg: Config, db: DB, key: KeyMaterial, stop_event=None) -> None
 
 def _capture_once(
     cfg: Config, db: DB, key: KeyMaterial,
-    grabber: ScreenGrabber, last_phash_ref: list[str | None],
-) -> None:
+    grabber: ScreenGrabber, last_phash: str | None,
+) -> str | None:
     app, title = active_window()
     if _is_blocked(cfg.app_blocklist, app, title):
         log.debug("skipping blocked window: %s / %s", app, title)
-        return
+        return None
 
     img = grabber.grab()
     img = _resize(img, cfg.max_width)
     phash = str(imagehash.phash(img))
 
-    last = last_phash_ref[0]
-    if last and _hamming(last, phash) <= cfg.dedup_phash_threshold:
+    if last_phash and _hamming(last_phash, phash) <= cfg.dedup_phash_threshold:
         log.debug("dedup: phash too similar to previous (d<=%d)", cfg.dedup_phash_threshold)
-        return
+        return None
 
     buf = io.BytesIO()
     # WebP at quality 55 is ~half the size of JPEG q=70 with comparable visual quality.
     img.save(buf, format="WEBP", quality=55, method=4)
-    plain = buf.getvalue()
-    token = key.fernet.encrypt(plain)
+    token = key.encrypt(buf.getvalue())
 
     ts = time.time()
     rel = _frame_path(cfg.frames_dir, ts)
@@ -108,8 +105,8 @@ def _capture_once(
         app_name=app,
         window_title=title,
     )
-    last_phash_ref[0] = phash
     log.debug("captured frame -> %s (%dx%d)", rel.name, img.width, img.height)
+    return phash
 
 
 def _frame_path(frames_dir: Path, ts: float) -> Path:

@@ -52,22 +52,25 @@ def run_embed_batch(cfg: Config, db: DB, batch: int = 16) -> int:
         return 0
 
     if not have_embeddings():
-        for row in rows:
-            db.set_embedding(int(row["id"]), None)
+        with db.tx():
+            for row in rows:
+                db.set_embedding(int(row["id"]), None)
         return len(rows)
 
     texts = [(row["ocr_text"] or "").strip() for row in rows]
-    non_empty_idx = [i for i, t in enumerate(texts) if t]
-    if non_empty_idx:
-        vecs = encode([texts[i] for i in non_empty_idx], cfg.embedding_model)
+    non_empty_set = {i for i, t in enumerate(texts) if t}
+    if non_empty_set:
+        vecs = encode([texts[i] for i in sorted(non_empty_set)], cfg.embedding_model)
     else:
         vecs = None
-    j = 0
-    for i, row in enumerate(rows):
-        if vecs is not None and i in non_empty_idx:
-            blob = vecs[j].tobytes()
-            j += 1
-            db.set_embedding(int(row["id"]), blob)
-        else:
-            db.set_embedding(int(row["id"]), None)
+    # Single transaction: ~16 fsync events become 1.
+    with db.tx():
+        j = 0
+        for i, row in enumerate(rows):
+            if vecs is not None and i in non_empty_set:
+                blob = vecs[j].tobytes()
+                j += 1
+                db.set_embedding(int(row["id"]), blob)
+            else:
+                db.set_embedding(int(row["id"]), None)
     return len(rows)

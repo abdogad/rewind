@@ -15,9 +15,10 @@ log = logging.getLogger(__name__)
 
 def _load_image(cfg: Config, key: KeyMaterial, rel: str) -> Image.Image:
     path = cfg.data_dir / rel
-    token = path.read_bytes()
-    plain = key.fernet.decrypt(token)
-    return Image.open(io.BytesIO(plain))
+    plain = key.decrypt(path.read_bytes())
+    # Tesseract internally binarizes; feeding it grayscale skips one channel-collapse
+    # step and ~3x's the bytes that have to make it through PIL's temp-file plumbing.
+    return Image.open(io.BytesIO(plain)).convert("L")
 
 
 def run_ocr_batch(cfg: Config, db: DB, key: KeyMaterial, batch: int = 8) -> int:

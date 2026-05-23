@@ -17,10 +17,8 @@ import logging
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
-import time
 from typing import Optional
 
 from PIL import Image
@@ -92,6 +90,7 @@ class PipeWireGrabber(ScreenGrabber):
         self._ready = threading.Event()
         self._pipeline = None
         self._thread: Optional[threading.Thread] = None
+        self._gloop = None
         self._stop = threading.Event()
         self._session_handle: Optional[str] = None
 

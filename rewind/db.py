@@ -156,8 +156,12 @@ class DB:
             params.append(end)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(limit)
+        # SUBSTR caps payload — server-side _preview() trims to 140 chars after
+        # whitespace collapsing, so 600 is plenty of headroom and avoids dragging
+        # tens-of-KB OCR docs across the SQLite -> JSON boundary per row.
         return self.execute(
-            f"""SELECT id, captured_at, app_name, window_title, ocr_text
+            f"""SELECT id, captured_at, app_name, window_title,
+                       SUBSTR(ocr_text, 1, 600) AS ocr_text
                 FROM frames {where} ORDER BY captured_at DESC LIMIT ?""",
             tuple(params),
         ).fetchall()
@@ -177,6 +181,26 @@ class DB:
     def all_embeddings(self) -> list[sqlite3.Row]:
         return self.execute(
             "SELECT id, embedding FROM frames WHERE embedding IS NOT NULL"
+        ).fetchall()
+
+    def embeddings_after(self, last_id: int) -> list[sqlite3.Row]:
+        """For incremental cache refresh — only rows newer than what's cached."""
+        return self.execute(
+            "SELECT id, embedding FROM frames WHERE id > ? AND embedding IS NOT NULL ORDER BY id ASC",
+            (last_id,),
+        ).fetchall()
+
+    def max_frame_id(self) -> int:
+        row = self.execute("SELECT MAX(id) AS m FROM frames").fetchone()
+        return int(row["m"]) if row and row["m"] is not None else 0
+
+    def get_frames_by_ids(self, ids: list[int]) -> list[sqlite3.Row]:
+        if not ids:
+            return []
+        placeholders = ",".join("?" * len(ids))
+        return self.execute(
+            f"SELECT * FROM frames WHERE id IN ({placeholders})",
+            tuple(ids),
         ).fetchall()
 
     def delete_after(self, ts: float) -> int:

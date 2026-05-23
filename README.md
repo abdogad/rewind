@@ -14,9 +14,9 @@ This is an MVP. It works on Linux/macOS/Windows where the dependencies install c
 
 ## Features
 
-- **Continuous capture** of your primary display, every few seconds.
+- **Continuous capture** of your primary display, every few seconds. Auto-detects the best backend (PipeWire portal → spectacle → grim → gnome-screenshot → mss).
 - **Perceptual-hash deduplication** — identical / near-identical frames are skipped.
-- **Encryption at rest** with a Fernet key derived from your passphrase via scrypt.
+- **Encryption at rest** with AES-256-GCM, key derived from your passphrase via scrypt. Frames stored as encrypted WebP.
 - **OCR** of every frame via [Tesseract](https://github.com/tesseract-ocr/tesseract).
 - **Semantic search** over OCR text via local sentence embeddings (optional extra).
 - **SQLite FTS5** keyword search out of the box.
@@ -37,7 +37,9 @@ pip install -e .
 pip install -e '.[semantic]'
 ```
 
-Linux users will also want `xdotool` if they want active-window detection for the blocklist.
+Linux notes:
+- `xdotool` is used for active-window detection (the blocklist).
+- On Wayland, frame capture goes through the xdg-desktop-portal ScreenCast API for speed. This needs PyGObject + python-dbus + GStreamer with the PipeWire plugin installed at the system level. If those aren't present, `rewind` falls back to `spectacle` (KDE), `grim` (wlroots), or `gnome-screenshot` — install whichever matches your desktop.
 
 ## Quick start
 
@@ -68,7 +70,7 @@ rewind purge --minutes N delete frames captured in the last N minutes
 ```
               ┌────────────┐         ┌────────────┐
    screen ─►  │ capture    │ ──────► │  encrypted │
-              │ (mss+phash)│         │  frames/   │
+              │  + phash   │         │  frames/   │
               └────┬───────┘         └────────────┘
                    │ metadata
                    ▼
@@ -83,13 +85,13 @@ rewind purge --minutes N delete frames captured in the last N minutes
               └────────────┘
 ```
 
-- Frames are stored as Fernet-encrypted JPEGs under `~/.rewind/frames/YYYY/MM/DD/`.
+- Frames are stored as AES-GCM-encrypted WebP blobs under `~/.rewind/frames/YYYY/MM/DD/`. Older Fernet-encrypted JPEG blobs from earlier versions are still decryptable transparently.
 - Metadata + OCR text + embeddings live in `~/.rewind/rewind.sqlite3`.
 - The web UI fetches images via `/api/frame/{id}/image`, which decrypts on the fly.
 
 ## Privacy & threat model
 
-- **At rest**: encrypted with Fernet (AES-128-CBC + HMAC-SHA256). Lose the passphrase, lose the data.
+- **At rest**: encrypted with AES-256-GCM, key derived from your passphrase via scrypt. Lose the passphrase, lose the data.
 - **In memory**: decrypted bytes are held only long enough to OCR or stream to the local browser.
 - **Network**: `127.0.0.1` only by default. The bind address is configurable but you should keep it local.
 - **Blocklist**: best-effort active-window match. Don't rely on it for high-stakes secrecy — pause capture instead.
